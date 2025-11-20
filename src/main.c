@@ -35,7 +35,7 @@ typedef double f64;
 #define internal static 
 #define local_persist static 
 
-usize file_get_size(FILE* file)
+internal usize file_get_size(FILE* file)
 {
   long result = 0;
   fseek(file, 0, SEEK_END);
@@ -44,7 +44,7 @@ usize file_get_size(FILE* file)
   return result;
 }
 
-FILE* file_open(const char* path)
+internal FILE* file_open(const char* path)
 {
   FILE* stream = fopen(path, "rb+");
   if (stream == NULL)
@@ -84,7 +84,8 @@ typedef struct Record {
 #define RECORD_PRECISION ((i32)32767)
 
 
-Record record_get_random(void) {
+internal Record record_get_random(void)
+{
   Record result;
   i32 eventJoin;
   i32 joinRandom = rand();
@@ -98,11 +99,13 @@ Record record_get_random(void) {
   return result;
 };
 
-inline Record record_get_invalid(void) {
+internal inline Record record_get_invalid(void)
+{
   return (Record) {.eventA = -1, .eventB = -1, .eventSum = -1 };
 }
 
-inline void record_print(Record record) {
+internal inline void record_print(Record record)
+{
   printf("A: %.2lf, B: %.2lf, Sum: %.2lf\n", 
          (f32)record.eventA/(f32)(RECORD_PRECISION),
          (f32)record.eventB/(f32)(RECORD_PRECISION),
@@ -117,7 +120,8 @@ typedef struct Page {
   i32 record_count;
 }Page;
 
-bool32 page_append_record(Page* page, Record record) {
+internal bool32 page_append_record(Page* page, Record record)
+{
   if (page->record_count >= RECORDS_PER_PAGE) {
     return FALSE;
   }
@@ -138,24 +142,29 @@ typedef struct Tape {
   FILE* stream;
 } Tape;
 
-global Tape Gtape = {
-  .tapeKind = TAPE_INVALID
-};
+Tape Gtapes[__TAPE_COUNT];
 
-inline usize tape_page_count_from_size(usize fileSize)
+
+internal inline usize tape_page_count_from_size(usize fileSize)
 {
   usize recordCount = (fileSize / sizeof(Record));
   usize pageCount = (recordCount + (RECORDS_PER_PAGE-1)) / RECORDS_PER_PAGE;
   return pageCount;
 }
 
-void tape_cache_page(FILE* stream, Page* inputPage, i32 pageIndex)
+internal usize tape_record_count(Tape* tape)
+{
+  if (tape->pageCount == 0) return 0;
+  return (RECORDS_PER_PAGE * (tape->pageCount - 1)) + tape->bufferPage.record_count;
+}
+
+
+internal void tape_cache_page(FILE* stream, Page* inputPage, i32 pageIndex)
 {
   // NOTE: the stream must be valid
-  // NOTE: pageIndex must be valid
   // NOTE: this is not a user function it does no data validation
   // it exists only to calculate partial page's length correctly
-  fseek(stream, 0, SEEK_SET);
+  fseek(stream, pageIndex*PAGE_SIZE, SEEK_SET);
   fread((void*)inputPage, sizeof(Page), 1, stream);
   for (i32 i = 0;i < RECORDS_PER_PAGE;++i)
   {
@@ -170,7 +179,8 @@ void tape_cache_page(FILE* stream, Page* inputPage, i32 pageIndex)
   }
 }
 
-Tape tape_load(TapeKind kind) {
+internal Tape tape_load(TapeKind kind)
+{
   Tape result = {0};
   result.stream = file_open(tape_str[kind]);
   result.tapeKind = kind;
@@ -187,17 +197,18 @@ Tape tape_load(TapeKind kind) {
   tape_cache_page(result.stream, &result.cachedPage, 0);
 
   // TODO: load in write buffer
-  tape_cache_page(result.stream, &result.bufferPage, result.pageCount-1);
+  tape_cache_page(result.stream, &result.bufferPage, (i32)result.pageCount-1);
   return result;
 }
-void tape_buffer_page_commit(Tape* tape)
+
+internal void tape_buffer_page_commit(Tape* tape)
 {
   fwrite(tape->bufferPage.records, sizeof(Record), RECORDS_PER_PAGE, tape->stream);
   tape->bufferPage.record_count = 0;
   memset(tape->bufferPage.records, 0xff, RECORDS_PER_PAGE * sizeof(Record));
 }
 
-void tape_unload(Tape* tape) 
+internal void tape_unload(Tape* tape) 
 {
   if (tape->stream == NULL)
   {
@@ -211,55 +222,106 @@ void tape_unload(Tape* tape)
   memset(tape, 0, sizeof(Tape));
 }
 
-inline bool32 page_contains_record(Tape* tape, i32 recordIndex) {
+internal inline bool32 page_contains_record(Tape* tape, i32 recordIndex)
+{
   i32 pageStartingAbsIndex = RECORDS_PER_PAGE * tape->cachedPageIndex;
   return (recordIndex >= pageStartingAbsIndex) && (recordIndex <= pageStartingAbsIndex + RECORDS_PER_PAGE);
 }
 
-bool32 tape_append_record(TapeKind kind, Record record) 
+internal bool32 tape_append_record(Tape* tape, Record record) 
 {
   bool32 result = TRUE;
-  assert(kind < __TAPE_COUNT && "cannot access an invalid state!\n");
-  if (kind != Gtape.tapeKind) 
+  assert(tape->tapeKind < __TAPE_COUNT && "cannot access an invalid state!\n");
+  if (!page_append_record(&tape->bufferPage, record))
   {
-    tape_unload(&Gtape);
-    Gtape = tape_load(kind);
-  }
-  if (!page_append_record(&Gtape.bufferPage, record))
-  {
-    tape_buffer_page_commit(&Gtape);
-    page_append_record(&Gtape.bufferPage, record);
+    tape_buffer_page_commit(tape);
+    page_append_record(&tape->bufferPage, record);
   }
   return result;
 }
 
-bool32 db_append_record(Record record) {
-  return tape_append_record(MAIN_DATABASE, record);
+
+internal inline i32 tape_page_index_from_record_index(i32 recordIndex)
+{
+  return recordIndex / RECORDS_PER_PAGE;
+}
+
+internal inline i32 tape_record_index_in_page(i32 recordIndex, i32 pageIndex)
+{
+  return recordIndex - (pageIndex * RECORDS_PER_PAGE);
+}
+
+internal bool32 tape_read_record(Tape* tape, i32 index, Record* outputRecord)
+{
+  bool32 result = TRUE;
+  assert(tape->tapeKind < __TAPE_COUNT && "cannot access an invalid state!\n");
+  i32 requestedPageIndex = tape_page_index_from_record_index(index);
+  i32 recordInPageIndex = tape_record_index_in_page(index, requestedPageIndex);
+  i32 tapeRecordCount = (i32)tape_record_count(tape);
+  assert(index < tapeRecordCount && "an out of bounds read"); // for testing
+  // if out of bounds return false
+  if (index >= tapeRecordCount)
+  {
+    return FALSE;
+  }
+  // if page is cached just read it
+  else if (tape->cachedPageIndex == requestedPageIndex)
+  {
+    *outputRecord = tape->cachedPage.records[recordInPageIndex];
+  }
+  // if the requestedIndex is in buffer also just read it
+  else if (requestedPageIndex == (tape->pageCount + 1))
+  {
+    *outputRecord = tape->bufferPage.records[recordInPageIndex];
+  }
+  // if the page is not cached cache it an read
+  else
+  {
+    tape_cache_page(tape->stream, &tape->cachedPage, requestedPageIndex);
+    tape->cachedPageIndex = requestedPageIndex;
+    *outputRecord = tape->cachedPage.records[recordInPageIndex];
+  }
+  return result;
 }
 
 
-int main(int argc, char** argv) {
+#if 0
+internal bool32 tape_read_next(Tape* tape, Record* outputRecord)
+{
+  bool32 result = TRUE;
+  assert(tape->tapeKind < __TAPE_COUNT && "cannot access an invalid state!\n");
+  return TRUE;
+}
+#endif
+
+int main(int argc, char** argv)
+{
   i32 i, j, k;
   Record someRecords[100];
   Record someCleanRecords[100] = {0};
   FILE* db;
   srand((unsigned int)2137);
-  for (i = 0;i < 22;++i)
+  Gtapes[MAIN_DATABASE] = tape_load(MAIN_DATABASE);
+  #define RANDOM_RECORDS 22
+  for (i = 0;i < RANDOM_RECORDS;++i)
   {
     Record someRecord = record_get_random();
-    db_append_record(someRecord);
+    tape_append_record(&Gtapes[MAIN_DATABASE], someRecord);
+    someRecords[i] = someRecord;
   }
-  tape_unload(&Gtape);
-  db = file_open(tape_str[MAIN_DATABASE]);
-  usize fileSize = file_get_size(db);
-  assert(fileSize % PAGE_SIZE == 0 && "it's not");
-  fseek(db, 0, SEEK_SET);
-  fread(someRecords, sizeof(Record), 24, db);
-  for (i = 0;i < 24;++i)
+  tape_unload(&Gtapes[MAIN_DATABASE]);
+  Gtapes[MAIN_DATABASE] = tape_load(MAIN_DATABASE);
+  usize recordCount = tape_record_count(&Gtapes[MAIN_DATABASE]);
+  assert(recordCount == RANDOM_RECORDS && "we got some weird record count bug");
+  for (i = 0;i < recordCount;++i)
   {
-    printf("%d::", i);
-    record_print(someRecords[i]);
+    Record record = {0};
+    bool32 result = tape_read_record(&Gtapes[MAIN_DATABASE], i, &record);
+    assert(result != FALSE);
+    assert(record.eventA == someRecords[i].eventA);
+    assert(record.eventB == someRecords[i].eventB);
+    assert(record.eventSum == someRecords[i].eventSum);
   }
-  fclose(db);
+  printf("OKI\n");
   return 0;
 }
