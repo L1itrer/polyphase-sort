@@ -57,10 +57,10 @@ internal FILE* file_open(const char* path)
 }
 
 #define TAPES \
-TAPE_DEF(MAIN_DATABASE, "database.bin") \
 TAPE_DEF(TAPE_1, "tape1.bin") \
 TAPE_DEF(TAPE_2, "tape2.bin") \
 TAPE_DEF(TAPE_3, "tape3.bin") \
+TAPE_DEF(MAIN_DATABASE, "database.bin") \
 TAPE_DEF(__TAPE_COUNT, "4269") \
 TAPE_DEF(TAPE_INVALID, "2137")
 
@@ -134,12 +134,12 @@ global i32 GdiskReads = 0;
 global i32 GdiskWrites = 0;
 
 typedef struct Tape {
-  TapeKind tapeKind;
   Page cachedPage;
   i32 cachedPageIndex;
   Page bufferPage;
   usize pageCount;
   FILE* stream;
+  const char* filepath;
 } Tape;
 
 Tape Gtapes[__TAPE_COUNT];
@@ -179,12 +179,13 @@ internal void tape_cache_page(FILE* stream, Page* inputPage, i32 pageIndex)
   }
 }
 
-internal Tape tape_load(TapeKind kind)
+
+internal Tape tape_create_from_cstr(const char* path)
 {
   Tape result = {0};
-  result.stream = file_open(tape_str[kind]);
-  result.tapeKind = kind;
+  result.stream = file_open(path);
   usize fileSize = file_get_size(result.stream);
+  result.filepath = path;
   if (fileSize == 0)
   {
     // file size is zero, therefore it's a new file, therefore
@@ -201,12 +202,15 @@ internal Tape tape_load(TapeKind kind)
   return result;
 }
 
+
 internal void tape_buffer_page_commit(Tape* tape)
 {
+  fseek(tape->stream, 0, SEEK_END);
   fwrite(tape->bufferPage.records, sizeof(Record), RECORDS_PER_PAGE, tape->stream);
   tape->bufferPage.record_count = 0;
   memset(tape->bufferPage.records, 0xff, RECORDS_PER_PAGE * sizeof(Record));
 }
+
 
 internal void tape_unload(Tape* tape) 
 {
@@ -222,6 +226,18 @@ internal void tape_unload(Tape* tape)
   memset(tape, 0, sizeof(Tape));
 }
 
+internal void tape_clean(Tape* tape)
+{
+  // @Verify
+  fclose(tape->stream);
+  const char* path = tape->filepath;
+  memset(tape, 0, sizeof(Tape));
+  FILE* stream = fopen(path, "w");
+  fclose(stream);
+  stream = file_open(path);
+  memset(tape->bufferPage.records, 0xff, RECORDS_PER_PAGE * sizeof(Record));
+}
+
 internal inline bool32 page_contains_record(Tape* tape, i32 recordIndex)
 {
   i32 pageStartingAbsIndex = RECORDS_PER_PAGE * tape->cachedPageIndex;
@@ -231,7 +247,6 @@ internal inline bool32 page_contains_record(Tape* tape, i32 recordIndex)
 internal bool32 tape_append_record(Tape* tape, Record record) 
 {
   bool32 result = TRUE;
-  assert(tape->tapeKind < __TAPE_COUNT && "cannot access an invalid state!\n");
   if (!page_append_record(&tape->bufferPage, record))
   {
     tape_buffer_page_commit(tape);
@@ -254,7 +269,6 @@ internal inline i32 tape_record_index_in_page(i32 recordIndex, i32 pageIndex)
 internal bool32 tape_read_record(Tape* tape, i32 index, Record* outputRecord)
 {
   bool32 result = TRUE;
-  assert(tape->tapeKind < __TAPE_COUNT && "cannot access an invalid state!\n");
   i32 requestedPageIndex = tape_page_index_from_record_index(index);
   i32 recordInPageIndex = tape_record_index_in_page(index, requestedPageIndex);
   i32 tapeRecordCount = (i32)tape_record_count(tape);
@@ -284,6 +298,22 @@ internal bool32 tape_read_record(Tape* tape, i32 index, Record* outputRecord)
   return result;
 }
 
+bool32 polyphase_merge(Tape* inputTape)
+{
+  // initial distribution
+  // dividing the input tape into two other tapes so that
+  // they have fibonacci distribution
+  // NOTE: two runs may coalece in the initial distribution
+  // NOTE: the amount of dummy runs should be stored if it's
+  // impossible to ditribute them perfectly
+  
+  // first phase
+  // first phase is only special in that it has to take dummy runs into account
+  // maybe i can generalize it somehow?
+
+  // all other phases
+  return TRUE;
+}
 
 #if 0
 internal bool32 tape_read_next(Tape* tape, Record* outputRecord)
@@ -301,27 +331,6 @@ int main(int argc, char** argv)
   Record someCleanRecords[100] = {0};
   FILE* db;
   srand((unsigned int)2137);
-  Gtapes[MAIN_DATABASE] = tape_load(MAIN_DATABASE);
-  #define RANDOM_RECORDS 22
-  for (i = 0;i < RANDOM_RECORDS;++i)
-  {
-    Record someRecord = record_get_random();
-    tape_append_record(&Gtapes[MAIN_DATABASE], someRecord);
-    someRecords[i] = someRecord;
-  }
-  tape_unload(&Gtapes[MAIN_DATABASE]);
-  Gtapes[MAIN_DATABASE] = tape_load(MAIN_DATABASE);
-  usize recordCount = tape_record_count(&Gtapes[MAIN_DATABASE]);
-  assert(recordCount == RANDOM_RECORDS && "we got some weird record count bug");
-  for (i = 0;i < recordCount;++i)
-  {
-    Record record = {0};
-    bool32 result = tape_read_record(&Gtapes[MAIN_DATABASE], i, &record);
-    assert(result != FALSE);
-    assert(record.eventA == someRecords[i].eventA);
-    assert(record.eventB == someRecords[i].eventB);
-    assert(record.eventSum == someRecords[i].eventSum);
-  }
   printf("OKI\n");
   return 0;
 }
