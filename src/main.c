@@ -104,12 +104,19 @@ internal inline Record record_get_invalid(void)
   return (Record) {.eventA = -1, .eventB = -1, .eventSum = -1 };
 }
 
-internal inline void record_print(Record record)
+internal inline i32 record_joint_probability(Record record)
 {
-  printf("A: %.2lf, B: %.2lf, Sum: %.2lf\n", 
+  return record.eventA + record.eventB - record.eventSum;
+}
+
+internal void record_print(Record record)
+{
+  printf("A: %.2f, B: %.2f, Sum: %.2f, Joint: %d\n", 
          (f32)record.eventA/(f32)(RECORD_PRECISION),
          (f32)record.eventB/(f32)(RECORD_PRECISION),
-         (f32)record.eventSum/(f32)(RECORD_PRECISION));
+         (f32)record.eventSum/(f32)(RECORD_PRECISION),
+         record_joint_probability(record)
+         );
 };
 
 #define RECORDS_PER_PAGE (8)
@@ -154,7 +161,10 @@ internal inline usize tape_page_count_from_size(usize fileSize)
 
 internal usize tape_record_count(Tape* tape)
 {
-  if (tape->pageCount == 0) return 0;
+  if (tape->pageCount == 0)
+  {
+    return tape->bufferPage.record_count;
+  }
   return (RECORDS_PER_PAGE * (tape->pageCount - 1)) + tape->bufferPage.record_count;
 }
 
@@ -191,6 +201,7 @@ internal Tape tape_create_from_cstr(const char* path)
     // file size is zero, therefore it's a new file, therefore
     // not much to do here
     memset(result.bufferPage.records, 0xff, RECORDS_PER_PAGE * sizeof(Record));
+    result.cachedPageIndex = -1;
     return result;
   }
   result.pageCount = tape_page_count_from_size(fileSize);
@@ -247,10 +258,12 @@ internal inline bool32 page_contains_record(Tape* tape, i32 recordIndex)
 internal bool32 tape_append_record(Tape* tape, Record record) 
 {
   bool32 result = TRUE;
+  if (tape->bufferPage.record_count == 0) tape->pageCount += 1;
   if (!page_append_record(&tape->bufferPage, record))
   {
     tape_buffer_page_commit(tape);
     page_append_record(&tape->bufferPage, record);
+    tape->pageCount += 1;
   }
   return result;
 }
@@ -278,15 +291,15 @@ internal bool32 tape_read_record(Tape* tape, i32 index, Record* outputRecord)
   {
     return FALSE;
   }
+  // if the requestedIndex is in buffer also just read it
+  if (requestedPageIndex == (tape->pageCount-1))
+  {
+    *outputRecord = tape->bufferPage.records[recordInPageIndex];
+  }
   // if page is cached just read it
   else if (tape->cachedPageIndex == requestedPageIndex)
   {
     *outputRecord = tape->cachedPage.records[recordInPageIndex];
-  }
-  // if the requestedIndex is in buffer also just read it
-  else if (requestedPageIndex == (tape->pageCount + 1))
-  {
-    *outputRecord = tape->bufferPage.records[recordInPageIndex];
   }
   // if the page is not cached cache it an read
   else
@@ -298,6 +311,44 @@ internal bool32 tape_read_record(Tape* tape, i32 index, Record* outputRecord)
   return result;
 }
 
+bool32 is_fibonacci(u64 number)
+{
+  // SLOW:
+  if (number == 1) return TRUE;
+  u64 a = 1, b = 1, c;
+  for (;;)
+  {
+    c = a + b;
+    if (c == number) return TRUE;
+    if (c > number) return FALSE;
+    a = b;
+    b = c;
+  }
+}
+u64 next_fibonacci(u64 a, u64 b)
+{
+  u64 result = a + b;
+  return result;
+}
+
+void tape_print_records(Tape* tape)
+{
+  usize recordCount = tape_record_count(tape);
+  for (usize i = 0;i < recordCount;++i)
+  {
+    Record record;
+    tape_read_record(tape, (i32)i, &record);
+    record_print(record);
+  }
+}
+
+Record tape_read_last_record(Tape* tape)
+{
+  i32 recordCount = tape->bufferPage.record_count;
+  if (recordCount == 0) return record_get_invalid();
+  return tape->bufferPage.records[recordCount-1];
+}
+
 bool32 polyphase_merge(Tape* inputTape)
 {
   // initial distribution
@@ -306,12 +357,67 @@ bool32 polyphase_merge(Tape* inputTape)
   // NOTE: two runs may coalece in the initial distribution
   // NOTE: the amount of dummy runs should be stored if it's
   // impossible to ditribute them perfectly
-  
+  u64 workTapesRunCount[3] = {0};
+  Tape workTapes[3];
+  for (int i = 0;i < 3;++i)
+  {
+    workTapes[i] = tape_create_from_cstr(tape_str[i]);
+  }
+  usize inputRecordCount = tape_record_count(inputTape);
+  Record currRecord, prevRecord = record_get_invalid();
+  u64 currTape = 0;
+  u64 nextFibonacci = 1, currFibonacci = 0;
+  bool32 increased = FALSE;
+  for (usize i = 0;i < inputRecordCount;++i)
+  {
+    bool32 result = tape_read_record(inputTape, (i32)i, &currRecord);
+    assert(result);
+    i32 prevRecordValue = record_joint_probability(prevRecord);
+    i32 currRecordValue = record_joint_probability(currRecord);
+    if (currRecordValue < prevRecordValue) 
+    {
+      increased = FALSE;
+      if (workTapesRunCount[currTape] == nextFibonacci)
+      {
+        currTape = (currTape == 0 ? 1 : 0);
+        u64 temp = nextFibonacci;
+        nextFibonacci += currFibonacci;
+        currFibonacci = temp;
+        Record lastRecord = tape_read_last_record(&workTapes[currTape]);
+        // coalesing
+        if (currRecordValue > record_joint_probability(lastRecord)) increased = FALSE;
+      }
+    }
+    tape_append_record(&workTapes[currTape], currRecord);
+    if (!increased)
+    {
+      workTapesRunCount[currTape] += 1;
+      increased = TRUE;
+    }
+    prevRecord = currRecord;
+  }
+  //tape_print_records(&workTapes[0]);
+  //printf("---------------------\n");
+  //tape_print_records(&workTapes[1]);
+  u64 otherTape = currTape == 0 ? 1 : 0;
+  assert(workTapesRunCount[otherTape] == currFibonacci);
+  u64 dummyRuns= 0;
+  if (workTapesRunCount[currTape] != nextFibonacci)
+  {
+    dummyRuns = nextFibonacci - workTapesRunCount[currTape];
+  }
+  printf("currTape: %llu\n", currTape);
+  printf("t0: %llu(%llu), t1: %llu(%llu)\n", workTapesRunCount[0], currTape == 0 ? dummyRuns : 0 , workTapesRunCount[1], currTape == 1 ? dummyRuns : 0);
+
   // first phase
   // first phase is only special in that it has to take dummy runs into account
   // maybe i can generalize it somehow?
 
   // all other phases
+  for (int i = 0;i < 3;++i)
+  {
+    tape_unload(&workTapes[i]);
+  }
   return TRUE;
 }
 
@@ -324,6 +430,7 @@ internal bool32 tape_read_next(Tape* tape, Record* outputRecord)
 }
 #endif
 
+
 int main(int argc, char** argv)
 {
   i32 i, j, k;
@@ -331,6 +438,14 @@ int main(int argc, char** argv)
   Record someCleanRecords[100] = {0};
   FILE* db;
   srand((unsigned int)2137);
+  Tape mainTape = tape_create_from_cstr("database.bin");
+  for (i = 0;i < 26;++i)
+  {
+    Record record = record_get_random();
+    tape_append_record(&mainTape, record);
+  }
+  polyphase_merge(&mainTape);
+  tape_unload(&mainTape);
   printf("OKI\n");
   return 0;
 }
