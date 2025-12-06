@@ -135,8 +135,9 @@ internal bool32 page_append_record(Page* page, Record record)
   return TRUE;
 }
 
-global i32 GdiskReads = 0;
-global i32 GdiskWrites = 0;
+volatile global i32 GdiskReads = 0;
+volatile global i32 GdiskWrites = 0;
+volatile global bool32 printStuff = 0;
 
 typedef struct Tape {
   Page cachedPage;
@@ -416,8 +417,11 @@ bool32 polyphase_merge(Tape* inputTape)
   {
     dummyRuns = nextFibonacci - workTapesRunCount[currTape];
   }
-  printf("currTape: %llu\n", currTape);
-  printf("t0: %llu(%llu), t1: %llu(%llu)\n", workTapesRunCount[0], currTape == 0 ? dummyRuns : 0 , workTapesRunCount[1], currTape == 1 ? dummyRuns : 0);
+  if (printStuff)
+  {
+    printf("currTape: %llu\n", currTape);
+    printf("t0: %llu(%llu), t1: %llu(%llu)\n", workTapesRunCount[0], currTape == 0 ? dummyRuns : 0 , workTapesRunCount[1], currTape == 1 ? dummyRuns : 0);
+  }
 
   // first phase
   // first phase is only special in that it has to take dummy runs into account
@@ -445,7 +449,10 @@ bool32 polyphase_merge(Tape* inputTape)
     iter += 1;
   }
   // TODO: redo this print call
-  printf("t0: %llu(%llu), t1: %llu(%llu), t2: %llu\n", workTapesRunCount[0], currTape == 0 ? dummyRuns : 0 , workTapesRunCount[1], currTape == 1 ? dummyRuns : 0, workTapesRunCount[targetTape]);
+  if (printStuff)
+  {
+    printf("t0: %llu(%llu), t1: %llu(%llu), t2: %llu\n", workTapesRunCount[0], currTape == 0 ? dummyRuns : 0 , workTapesRunCount[1], currTape == 1 ? dummyRuns : 0, workTapesRunCount[targetTape]);
+  }
 
   u64 temp = currTape;
   currTape = otherTape;
@@ -457,17 +464,20 @@ bool32 polyphase_merge(Tape* inputTape)
   i32 phases = 0;
   while (sum != 1)
   {
-    printf("-----------------------phase nr: %d\n", phases);
-    printf("-----------------------BEFORE MERGE\n");
-    printf("current tape: \n");
-    printf("run count: %llu\n", workTapesRunCount[currTape]);
-    tape_print_records(&workTapes[currTape], iters[currTape]);
-    printf("other tape: \n");
-    printf("run count: %llu\n", workTapesRunCount[otherTape]);
-    tape_print_records(&workTapes[otherTape], iters[otherTape]);
-    printf("target tape: \n");
-    printf("run count: %llu\n", workTapesRunCount[targetTape]);
-    tape_print_records(&workTapes[targetTape], iters[targetTape]);
+    if (printStuff)
+    {
+      printf("-----------------------phase nr: %d\n", phases);
+      printf("-----------------------BEFORE MERGE\n");
+      printf("current tape: \n");
+      printf("run count: %llu\n", workTapesRunCount[currTape]);
+      tape_print_records(&workTapes[currTape], iters[currTape]);
+      printf("other tape: \n");
+      printf("run count: %llu\n", workTapesRunCount[otherTape]);
+      tape_print_records(&workTapes[otherTape], iters[otherTape]);
+      printf("target tape: \n");
+      printf("run count: %llu\n", workTapesRunCount[targetTape]);
+      tape_print_records(&workTapes[targetTape], iters[targetTape]);
+    }
     // single iteration
     while (workTapesRunCount[currTape] != 0)
     {
@@ -519,14 +529,17 @@ bool32 polyphase_merge(Tape* inputTape)
     }
     tape_clean(&workTapes[currTape]);
     iters[currTape] = 0;
-    printf("-----------------------AFTER MERGE\n");
-    printf("curr tape:\nrecord count = 0\n");
-    printf("other tape: \n");
-    printf("run count: %llu\n", workTapesRunCount[otherTape]);
-    tape_print_records(&workTapes[otherTape], iters[otherTape]);
-    printf("target tape: \n");
-    printf("run count: %llu\n", workTapesRunCount[targetTape]);
-    tape_print_records(&workTapes[targetTape], iters[targetTape]);
+    if (printStuff)
+    {
+      printf("-----------------------AFTER MERGE\n");
+      printf("curr tape:\nrecord count = 0\n");
+      printf("other tape: \n");
+      printf("run count: %llu\n", workTapesRunCount[otherTape]);
+      tape_print_records(&workTapes[otherTape], iters[otherTape]);
+      printf("target tape: \n");
+      printf("run count: %llu\n", workTapesRunCount[targetTape]);
+      tape_print_records(&workTapes[targetTape], iters[targetTape]);
+    }
     // current tape is zeroed and is now our target tape
     // what was other tape is the tape with less runs therefore it's the current tape
     // and target tape has the most runs and is the other tape
@@ -537,12 +550,19 @@ bool32 polyphase_merge(Tape* inputTape)
     sum = sum_of_runs(workTapesRunCount);
     phases += 1;
   }
-  printf("----\n");
-  tape_print_records(&workTapes[otherTape], 0);
-  printf("initial total run count = %d\n", totalRunCount);
-  printf("read count = %llu\n", GreadCount);
-  printf("write count = %llu\n", GwriteCount);
-  printf("phases count = %d\n", phases+1);
+  if (printStuff)
+  {
+    printf("----\n");
+    tape_print_records(&workTapes[otherTape], 0);
+    //printf("initial total run count = %d\n", totalRunCount);
+    //printf("read count = %llu\n", GreadCount);
+    //printf("write count = %llu\n", GwriteCount);
+    //printf("phases count = %d\n", phases+1);
+  }
+    printf("initial total run count = %d\n", totalRunCount);
+    printf("read count = %llu\n", GreadCount);
+    printf("write count = %llu\n", GwriteCount);
+    printf("phases count = %d\n", phases+1);
   const char* resultFile = workTapes[otherTape].filepath;
   const char* file1 = workTapes[currTape].filepath;
   const char* file2 = workTapes[targetTape].filepath;
@@ -575,7 +595,7 @@ int main2()
   return 0;
 }
 
-int main(int argc, char** argv)
+int notmain(int argc, char** argv)
 {
   i32 i, j, k;
   Record someRecords[100];
